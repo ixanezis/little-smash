@@ -46,7 +46,16 @@
       -webkit-backdrop-filter: blur(10px);
       border: 1px solid rgba(255, 255, 255, 0.35);
       opacity: 0.42;
-      transition: opacity 0.25s ease, background 0.25s ease;
+      transition: opacity 0.25s ease, background 0.25s ease, top 0.25s ease;
+    }
+
+    /* In fullscreen the OS menu bar / browser toolbar slides down over the top edge, so keep the controls below it */
+    body.is-fs #parent-bar {
+      top: 64px;
+    }
+
+    body.is-fs #toast {
+      top: 122px;
     }
 
     #parent-bar:hover {
@@ -59,9 +68,9 @@
       background: rgba(255, 255, 255, 0.72);
       color: #2b2d42;
       font-family: inherit;
-      font-size: 13px;
+      font-size: 14px;
       font-weight: 700;
-      padding: 6px 10px;
+      padding: 9px 13px;
       border-radius: 999px;
       cursor: pointer;
       display: inline-flex;
@@ -1330,6 +1339,7 @@
 
       document.addEventListener('fullscreenchange', () => {
         const isFs = Boolean(document.fullscreenElement);
+        document.body.classList.toggle('is-fs', isFs);
         btnFullscreen.classList.toggle('active', isFs);
         btnFullscreen.innerHTML = isFs
           ? '✕ <span class="label">Exit</span>'
