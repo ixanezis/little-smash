@@ -41,9 +41,7 @@
       gap: 6px;
       padding: 6px 10px;
       border-radius: 999px;
-      background: rgba(255, 255, 255, 0.25);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
+      background: rgba(255, 255, 255, 0.45);
       border: 1px solid rgba(255, 255, 255, 0.35);
       opacity: 0.42;
       transition: opacity 0.25s ease, background 0.25s ease, top 0.25s ease;
@@ -883,7 +881,9 @@
         });
       }
 
+      let rainbowDir = -1;
       function spawnRainbow() {
+        rainbowDir = -rainbowDir; // alternate: left-to-right, then right-to-left
         rainbows.push({
           progress: 0,
           age: 0,
@@ -891,8 +891,9 @@
           cx: W * 0.5,
           cy: H * 0.82,
           radius: Math.min(W * 0.44, H * 0.66),
+          dir: rainbowDir,
         });
-        playGlissando(true);
+        playGlissando(rainbowDir > 0);
       }
 
       function spawnZoomingRocket(dir = 'right', emoji = '🚀') {
@@ -912,7 +913,8 @@
           emoji,
           color: pick(PALETTE),
           size: Math.min(82, Math.max(54, W * 0.065)),
-          trailTimer: 0,
+          trailDist: 0,
+          hist: [],
         });
       }
 
@@ -1257,6 +1259,8 @@
         started = true;
         ensureAudio();
         startOverlay.classList.add('hidden');
+        // A faded-out overlay with backdrop-filter still re-blurs the whole animated scene every frame
+        setTimeout(() => { startOverlay.style.display = 'none'; }, 450);
         // Celebratory welcome burst!
         spawnRainbow();
         for (let i = 0; i < 3; i++) {
@@ -1640,27 +1644,44 @@
       // Update & Draw Loop
       // ============================================================
       function drawRainbows(dt) {
-        const colors = ['#FF595E', '#FF924C', '#FFCA3A', '#8AC926', '#1982C4', '#9B5DE5'];
+        // Red, orange, yellow, green, blue, indigo, violet
+        const colors = ['#FF595E', '#FF924C', '#FFCA3A', '#8AC926', '#1982C4', '#4D3FC4', '#9B5DE5'];
         for (let i = rainbows.length - 1; i >= 0; i--) {
           const rb = rainbows[i];
           rb.age += dt;
           rb.progress = Math.min(1, rb.progress + dt * 1.4);
           const fade = rb.age > rb.maxAge - 1.2 ? Math.max(0, (rb.maxAge - rb.age) / 1.2) : 1;
+          const band = Math.max(11, rb.radius * 0.06);
+          // Angles: PI is the left foot, 0 the right foot; the arc grows over the top from one side
+          const start = rb.dir > 0 ? Math.PI : 0;
+          const tip = rb.dir > 0 ? Math.PI + Math.PI * rb.progress : -Math.PI * rb.progress;
 
           ctx.save();
           ctx.globalAlpha = 0.82 * fade;
           ctx.lineCap = 'round';
-          const band = Math.max(12, rb.radius * 0.068);
           for (let c = 0; c < colors.length; c++) {
             const r = rb.radius - c * band;
             if (r <= 10) continue;
             ctx.strokeStyle = colors[c];
             ctx.lineWidth = band + 1;
             ctx.beginPath();
-            ctx.arc(rb.cx, rb.cy, r, Math.PI, Math.PI + Math.PI * rb.progress);
+            ctx.arc(rb.cx, rb.cy, r, start, tip, rb.dir < 0);
             ctx.stroke();
           }
           ctx.restore();
+
+          if (rb.progress < 1) {
+            for (let c = 0; c < colors.length; c += 2) {
+              const r = rb.radius - c * band;
+              spawnParticle(rb.cx + Math.cos(tip) * r, rb.cy + Math.sin(tip) * r, colors[c], {
+                speed: rand(1, 3.5),
+                gravity: 0.06,
+                size: rand(7, 13),
+                kind: Math.random() < 0.6 ? 'star' : 'circle',
+                life: rand(0.5, 0.9),
+              });
+            }
+          }
 
           if (rb.age >= rb.maxAge) rainbows.splice(i, 1);
         }
@@ -1747,6 +1768,24 @@
         }
         s = { c, w };
         if (stickerCache.size > 400) stickerCache.clear();
+        stickerCache.set(key, s);
+        return s;
+      }
+
+      function emojiSprite(emoji, size) {
+        const key = `emoji|${emoji}|${Math.round(size)}|${DPR}`;
+        let s = stickerCache.get(key);
+        if (s) return s;
+        const w = Math.ceil(size * 1.4);
+        const c = document.createElement('canvas');
+        c.width = c.height = Math.ceil(w * DPR);
+        const g = c.getContext('2d');
+        g.scale(DPR, DPR);
+        g.font = `${Math.round(size)}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(emoji, w / 2, w / 2);
+        s = { c, w };
         stickerCache.set(key, s);
         return s;
       }
@@ -1976,31 +2015,54 @@
       function drawRockets(dt) {
         for (let i = rockets.length - 1; i >= 0; i--) {
           const rk = rockets[i];
-          rk.x += rk.vx * (dt * 60);
-          rk.y += rk.vy * (dt * 60);
-          rk.trailTimer += dt;
+          const step = dt * 60;
+          rk.x += rk.vx * step;
+          rk.y += rk.vy * step;
+          const sp = Math.hypot(rk.vx, rk.vy) || 1;
 
-          if (rk.trailTimer > 0.025) {
-            rk.trailTimer = 0;
-            spawnParticle(rk.x, rk.y, pick(PALETTE), {
-              vx: -rk.vx * 0.15 + rand(-1.5, 1.5),
-              vy: -rk.vy * 0.15 + rand(-1.5, 1.5),
+          // Sparkles spaced evenly along the path, so the trail stays smooth even if a frame is late
+          rk.trailDist += sp * step;
+          while (rk.trailDist >= 22) {
+            rk.trailDist -= 22;
+            spawnParticle(rk.x - (rk.vx / sp) * rk.trailDist, rk.y - (rk.vy / sp) * rk.trailDist, pick(PALETTE), {
+              vx: -rk.vx * 0.12 + rand(-1.4, 1.4),
+              vy: -rk.vy * 0.12 + rand(-1.4, 1.4),
               gravity: 0.02,
-              size: rand(8, 16),
+              size: rand(8, 15),
               kind: Math.random() < 0.55 ? 'star' : 'circle',
               life: 0.7,
             });
           }
 
+          // Tapered streak along recent positions reads as smooth motion at high speed
+          rk.hist.push(rk.x, rk.y);
+          if (rk.hist.length > 32) rk.hist.splice(0, 2);
+          const n = rk.hist.length / 2;
+          ctx.save();
+          ctx.lineCap = 'round';
+          for (let s = 1; s < n; s++) {
+            const k = s / n;
+            ctx.globalAlpha = k * 0.5;
+            ctx.strokeStyle = rk.color;
+            ctx.lineWidth = rk.size * 0.36 * k;
+            ctx.beginPath();
+            ctx.moveTo(rk.hist[s * 2 - 2], rk.hist[s * 2 - 1]);
+            ctx.lineTo(rk.hist[s * 2], rk.hist[s * 2 + 1]);
+            ctx.stroke();
+            ctx.globalAlpha = k * 0.7;
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineWidth = rk.size * 0.12 * k;
+            ctx.stroke();
+          }
+          ctx.restore();
+
+          const angle = Math.atan2(rk.vy, rk.vx);
+          const spr = emojiSprite(rk.emoji, rk.size);
           ctx.save();
           ctx.translate(rk.x, rk.y);
-          const angle = Math.atan2(rk.vy, rk.vx);
           // 🚀 points top-right (-45 deg), so offset smoothly
           ctx.rotate(rk.emoji === '🚀' ? angle + Math.PI / 4 : angle * 0.15);
-          ctx.font = `${Math.round(rk.size)}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(rk.emoji, 0, 0);
+          ctx.drawImage(spr.c, -spr.w / 2, -spr.w / 2, spr.w, spr.w);
           ctx.restore();
 
           if (rk.x < -140 || rk.x > W + 140 || rk.y < -140 || rk.y > H + 140) {
